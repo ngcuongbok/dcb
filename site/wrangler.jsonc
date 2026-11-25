@@ -2,6 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "dcb",
   "compatibility_date": "2026-11-13",
+  "vars": { "CUSTOMER_DEMO_ENABLED": "true" },
   "assets": {
     "directory": "./out",
     "binding": "ASSETS",

@@ -7,6 +7,7 @@ export default function Home() {
       <a className="brand" href="/" aria-label="DiciiBooth - Trang chủ"><span className="brand-star" aria-hidden="true">✦</span><span>dicii<strong>booth</strong><small>PHOTOBOOTH & SELFBOOTH</small></span></a>
       <nav aria-label="Điều hướng chính">
         <a href="#trai-nghiem">Trải nghiệm</a>
+        <a className="login-link" href="/tai-khoan.html">Đăng nhập</a>
         <a href="/photobooth-di-dong">Photobooth di động</a>
         <a href="#anh-cua-ban">Nhận ảnh</a>
         <a className="navbutton" href={fb} target="_blank" rel="noopener noreferrer">Liên hệ Dicii ↗</a>

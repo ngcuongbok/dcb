@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { customerLookup,customerRequest } from '../customer-auth.mjs';
+import { customerLookup,demoCustomerLookup,customerRequest } from '../customer-auth.mjs';
+import { scryptSync } from 'node:crypto';
 import { customerIngest } from '../customer-ingest.mjs';
 
 test('claim is atomic per customer, login isolates history and logout revokes access',async()=>{
@@ -34,5 +35,22 @@ test('claim is atomic per customer, login isolates history and logout revokes ac
  assert.equal((await customerIngest(req('/api/customer-ingest','POST',{rows:[{...entry,customer_lookup:second.customer_lookup}]},{Authorization:'Bearer '+env.REPORT_SYNC_TOKEN}),env)).status,200);
  const disabled=await (await customerRequest(req('/api/customer/history','GET',null,{Cookie:firstCookie}),env)).json();assert.equal(disabled.sessions.length,0);
  assert.equal((await customerRequest(req('/api/customer/claim','POST',{id:entry.alias_id,password:'1234567890'}),env)).status,409);
+ db.close();
+});
+
+test('demo login is isolated and can be disabled',async()=>{
+ const db=new DatabaseSync(':memory:');db.exec(readFileSync(new URL('../migrations/0006_customer_accounts.sql',import.meta.url),'utf8'));
+ const wrapped={prepare(sql){let args=[];return {bind(...v){args=v;return this},async first(){return db.prepare(sql).get(...args)||null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return db.prepare(sql).run(...args)}}}};
+ const key='ab'.repeat(32),lookup=demoCustomerLookup(key),salt=Buffer.alloc(16,3);
+ const hash=scryptSync('demo-password',salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024});
+ db.prepare('INSERT INTO customer_accounts VALUES(?,?,?)').run(lookup,`scrypt-v1:${salt.toString('hex')}:${hash.toString('hex')}`,1);
+ db.prepare("INSERT INTO customer_history_entries(alias_id,customer_lookup,folder_id,mode,session_date,drive_state) VALUES(?,?,?,?,?,?)").run('test-alias',lookup,'test-folder','sb','2026-11-01','unknown');
+ const env={REPORTS_DB:wrapped,CUSTOMER_LOOKUP_KEY:key,CUSTOMER_DEMO_ENABLED:'true'};
+ const login=()=>new Request('https://example.com/api/customer/login',{method:'POST',headers:{Origin:'https://example.com','CF-Connecting-IP':'192.0.2.2','Content-Type':'application/json'},body:JSON.stringify({phone:'demo',password:'demo-password'})});
+ let response=await customerRequest(login(),env);assert.equal(response.status,200);const cookie=response.headers.get('set-cookie').split(';')[0];
+ const get=path=>new Request('https://example.com/api/customer/'+path,{headers:{Cookie:cookie}});
+ assert.equal((await (await customerRequest(get('me'),env)).json()).demo,true);
+ assert.deepEqual((await (await customerRequest(get('history'),env)).json()).sessions,[]);
+ env.CUSTOMER_DEMO_ENABLED='false';assert.equal((await customerRequest(login(),env)).status,401);
  db.close();
 });

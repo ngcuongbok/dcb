@@ -15,6 +15,10 @@ export function customerLookup(phone,secret) {
   if(!/^0[0-9]{9}$/.test(digits)) return null;
   return createHmac('sha256',Buffer.from(secret,'hex')).update('customer-phone:'+digits).digest('hex');
 }
+export function demoCustomerLookup(secret) {
+  if(typeof secret!=='string' || !/^[a-f0-9]{64}$/i.test(secret)) throw Error('Customer lookup key is not configured');
+  return createHmac('sha256',Buffer.from(secret,'hex')).update('customer-demo-account-v1').digest('hex');
+}
 export async function customerIdentity(req,env) {
   const token=tokenFrom(req); if(!/^[a-f0-9]{64}$/.test(token)) return null;
   return env.REPORTS_DB.prepare('SELECT customer_lookup FROM customer_login_sessions WHERE token_hash=? AND expires_at>?').bind(await sha(token),Math.floor(Date.now()/1000)).first();
@@ -33,9 +37,10 @@ async function rateLimitKey(db,source,maximum) {
 export async function customerRequest(req,env) {
   if(!env.REPORTS_DB || !/^[a-f0-9]{64}$/i.test(String(env.CUSTOMER_LOOKUP_KEY||''))) return json({error:'unavailable'},503);
   const db=env.REPORTS_DB, url=new URL(req.url), path=url.pathname;
-  if(req.method==='GET' && path==='/api/customer/me') {const id=await customerIdentity(req,env);return id?json({authenticated:true}):json({authenticated:false},401)}
+  if(req.method==='GET' && path==='/api/customer/me') {const id=await customerIdentity(req,env);return id?json({authenticated:true,demo:env.CUSTOMER_DEMO_ENABLED==='true' && id.customer_lookup===demoCustomerLookup(env.CUSTOMER_LOOKUP_KEY)}):json({authenticated:false},401)}
   if(req.method==='GET' && path==='/api/customer/history') {
     const id=await customerIdentity(req,env);if(!id)return json({error:'unauthorized'},401);
+    if(id.customer_lookup===demoCustomerLookup(env.CUSTOMER_LOOKUP_KEY))return json({sessions:[],has_more:false});
     const page=Math.max(0,Math.min(1000,Number.parseInt(url.searchParams.get('page')||'0',10)||0));
     const data=await db.prepare(`SELECT alias_id,folder_id,mode,session_date,drive_state,thumbnail_file_id FROM customer_history_entries
       WHERE customer_lookup=? AND active=1 ORDER BY session_date DESC,alias_id DESC LIMIT 21 OFFSET ?`).bind(id.customer_lookup,page*20).all();
@@ -74,7 +79,8 @@ export async function customerRequest(req,env) {
     if(!row)return json({error:'claim_unavailable'},409);
     return session(db,row.customer_lookup);
   }
-  const lookup=customerLookup(body?.phone,env.CUSTOMER_LOOKUP_KEY);if(!lookup)return json({error:'invalid_credentials'},401);
+  const isDemo=env.CUSTOMER_DEMO_ENABLED==='true' && typeof body?.phone==='string' && body.phone.trim().toLowerCase()==='demo';
+  const lookup=isDemo?demoCustomerLookup(env.CUSTOMER_LOOKUP_KEY):customerLookup(body?.phone,env.CUSTOMER_LOOKUP_KEY);if(!lookup)return json({error:'invalid_credentials'},401);
   if(!await rateLimitKey(db,'login:'+lookup,10))return json({error:'rate_limit'},429);
   const user=await db.prepare('SELECT password_hash FROM customer_accounts WHERE customer_lookup=?').bind(lookup).first();
   const parts=String(user?.password_hash||'').split(':');
