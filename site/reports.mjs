@@ -11,6 +11,30 @@ export async function reportRequest(request, env) {
   if (!identity) return json({error:'unauthorized'},401);
   const url = new URL(request.url);
   if (url.pathname === '/admin/api/me' && request.method === 'GET') return json({email:'admin', owner:true});
+  if (url.pathname === '/admin/api/day-details' && request.method === 'GET') {
+    const day=url.searchParams.get('date') || '', snapshotId=url.searchParams.get('snapshot') || '', offsetText=url.searchParams.get('offset') || '0';
+    if(!validDate(day) || new Date(day+'T00:00:00Z').toISOString().slice(0,10)!==day || !/^[a-f0-9-]{36}$/.test(snapshotId) || !/^(?:0|[1-9]\d{0,4})$/.test(offsetText) || Number(offsetText)>50000) return json({error:'invalid_request'},400);
+    const snapshot=await env.REPORTS_DB.prepare('SELECT snapshot_id FROM report_snapshots WHERE snapshot_id=? AND complete=1').bind(snapshotId).first();
+    if(!snapshot)return json({error:'snapshot_unavailable'},409);
+    const result=await env.REPORTS_DB.prepare(`SELECT
+      substr(json_extract(j.value,'$.row_id'),1,8) AS reference,
+      json_extract(j.value,'$.key_hint') AS key_hint,
+      json_extract(j.value,'$.customer_name') AS customer_name,
+      json_extract(j.value,'$.package_label') AS package_label,
+      json_extract(j.value,'$.discount_label') AS discount_label,
+      json_extract(j.value,'$.created_at') AS created_at,
+      json_extract(j.value,'$.status') AS status,
+      json_extract(j.value,'$.booth_type') AS booth_type,
+      json_extract(j.value,'$.product') AS product,
+      json_extract(j.value,'$.gross_amount') AS gross_amount,
+      json_extract(j.value,'$.discount_amount') AS discount_amount,
+      json_extract(j.value,'$.final_amount') AS final_amount,
+      json_extract(j.value,'$.estimated_amount') AS estimated_amount
+      FROM report_chunks c, json_each(c.records_json) j
+      WHERE c.snapshot_id=? AND c.kind='keys' AND substr(json_extract(j.value,'$.created_at'),1,10)=?
+      ORDER BY created_at DESC,json_extract(j.value,'$.row_id') ASC LIMIT 51 OFFSET ?`).bind(snapshotId,day,Number(offsetText)).all();
+    return json({date:day,rows:result.results.slice(0,50),has_more:result.results.length>50});
+  }
   if (url.pathname === '/admin/api/customer-password' && request.method === 'POST') {
     if (request.headers.get('origin') !== url.origin || !/^application\/json\b/i.test(request.headers.get('content-type') || '')) return json({error:'invalid_request'},403);
     let body; try {const raw=await request.text();if(raw.length>4096)return json({error:'invalid_request'},400);body=JSON.parse(raw)} catch {return json({error:'invalid_request'},400)}
@@ -71,5 +95,5 @@ export async function reportRequest(request, env) {
       SUM(CASE WHEN json_extract(j.value,'$.product')='sbLong' THEN 1 ELSE 0 END) AS sbLong
       FROM report_chunks c, json_each(c.records_json) j WHERE c.snapshot_id=? AND c.kind='keys' AND substr(json_extract(j.value,'$.created_at'),1,10) BETWEEN ? AND ? GROUP BY day ORDER BY day`).bind(id,from,to)
   ]);
-  return json({snapshot:{completed_at:snapshot.completed_at,checked_at:snapshot.checked_at},summary:results[0].results[0],staff:results[1].results,shifts:results[2].results,daily:results[3].results});
+  return json({snapshot:{snapshot_id:snapshot.snapshot_id,completed_at:snapshot.completed_at,checked_at:snapshot.checked_at},summary:results[0].results[0],staff:results[1].results,shifts:results[2].results,daily:results[3].results});
 }
